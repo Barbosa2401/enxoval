@@ -1,0 +1,60 @@
+.couple-title {
+  font-family: "Dancing Script", cursive !important;
+  font-weight: 600 !important;
+  font-size: clamp(2.25rem, 8vw, 3.75rem) !important;
+  line-height: 1.1 !important;
+}
+
+.a0 { --c: #fdba74; --bg: #ffedd5; --fg: #9a3412; }
+.a1 { --c: #86efac; --bg: #dcfce7; --fg: #166534; }
+.a2 { --c: #eab308; --bg: #fef9c3; --fg: #854d0e; }
+.a3 { --c: #38bdf8; --bg: #e0f2fe; --fg: #075985; }
+.a4 { --c: #c4a1f5; --bg: #f3e8ff; --fg: #6b21a8; }
+.a5 { --c: #f472b6; --bg: #fce7f3; --fg: #9d174d; }
+
+@media (prefers-color-scheme: dark) {
+  .a0 { --bg: #7c2d12; --fg: #fed7aa; }
+  .a1 { --bg: #14532d; --fg: #bbf7d0; }
+  .a2 { --bg: #713f12; --fg: #fef08a; }
+  .a3 { --bg: #0c4a6e; --fg: #bae6fd; }
+  .a4 { --bg: #581c87; --fg: #e9d5ff; }
+  .a5 { --bg: #831843; --fg: #fbcfe8; }
+}
+
+.atag {
+  display: inline-block !important;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  background-color: var(--bg) !important;
+  color: var(--fg) !important;
+  font-size: 0.75rem;
+  font-weight: 500;
+  border: none !important;
+}
+
+.achip {
+  font-size: 0.8rem !important;
+  padding: 4px 12px !important;
+  cursor: pointer;
+  transition: box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.achip:active {
+  transform: scale(0.98);
+}
+
+.area-card {
+  border-top: 4px solid var(--c) !important;
+}
+
+.area-row-cell {
+  border-left: 4px solid var(--c) !important;
+}
+
+.area-phase-row {
+  border-left: 4px solid var(--c) !important;
+}
+
+.chip-selected {
+  box-shadow: 0 0 0 2px var(--c) !important;
+}
