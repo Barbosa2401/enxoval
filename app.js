@@ -1,9 +1,17 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {
+  getDatabase,
+  ref,
+  set,
+  onValue
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
 const STORAGE_KEY = "enxoval-v1";
 const AREAS = ["Cozinha", "Sala", "Quarto", "Banheiro", "Lavanderia", "Varanda"];
 const FASES = [
-  "Comprar com antecedência ",
-  "Comprar 1 mese antes da mudança ",
-  "Comprar morando na casa"
+  "Pode comprar antes de entrar na casa nova",
+  "Comprar 2 meses antes de entrar na casa nova",
+  "Comprar somente quando estiver morando na casa nova"
 ];
 
 const SH = "https://br.shp.ee/";
@@ -31,7 +39,8 @@ const DEFAULT_INFO = {
 let state = {
   items: [],
   view: "cards",
-  info: { ...DEFAULT_INFO }
+  info: { ...DEFAULT_INFO },
+  updatedAt: 0
 };
 
 let filters = {
@@ -45,6 +54,19 @@ let confirmDeleteId = null;
 let confirmDeleteTimer = null;
 let currentEditingPhoto = "";
 let removePhotoFlag = false;
+
+let dbRef = null;
+let isApplyingRemote = false;
+let syncTimer = null;
+
+function initFirebase() {
+  const cfg = window.FIREBASE_CONFIG;
+  if (!cfg || !cfg.databaseURL || cfg.apiKey === "SUA_API_KEY") return null;
+  const app = initializeApp(cfg);
+  const db = getDatabase(app);
+  const room = (window.ENXOVAL_ROOM || "camila-gabriel-153").replace(/[.#$[\]]/g, "_");
+  return ref(db, `enxovais/${room}`);
+}
 
 function generateId() {
   return "id_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
@@ -65,37 +87,95 @@ function buildSeedItems() {
   }));
 }
 
-function loadState() {
+function normalizePayload(parsed) {
+  return {
+    items: Array.isArray(parsed.items) ? parsed.items : buildSeedItems(),
+    view: ["cards", "table", "phases"].includes(parsed.view) ? parsed.view : "cards",
+    info: { ...DEFAULT_INFO, ...(parsed.info || {}) },
+    updatedAt: Number(parsed.updatedAt) || 0
+  };
+}
+
+function loadLocalState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.items)) {
-        state.items = parsed.items;
-        state.view = ["cards", "table", "phases"].includes(parsed.view) ? parsed.view : "cards";
-        state.info = { ...DEFAULT_INFO, ...(parsed.info || {}) };
-        return;
-      }
+      state = normalizePayload(JSON.parse(raw));
+      return true;
     }
   } catch (e) {
     console.error("Erro ao carregar localStorage:", e);
   }
-  state.items = buildSeedItems();
-  state.view = "cards";
-  state.info = { ...DEFAULT_INFO };
-  saveState();
+  state = {
+    items: buildSeedItems(),
+    view: "cards",
+    info: { ...DEFAULT_INFO },
+    updatedAt: 0
+  };
+  return false;
 }
 
-function saveState() {
+function saveLocalState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       items: state.items,
       view: state.view,
-      info: state.info
+      info: state.info,
+      updatedAt: state.updatedAt
     }));
   } catch (e) {
     alert("Não foi possível salvar (espaço cheio?). Tente remover algumas fotos.");
   }
+}
+
+function pushRemoteState() {
+  if (!dbRef || isApplyingRemote) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(async () => {
+    try {
+      await set(dbRef, {
+        items: state.items,
+        view: state.view,
+        info: state.info,
+        updatedAt: state.updatedAt
+      });
+    } catch (e) {
+      console.error("Erro ao sincronizar com Firebase:", e);
+    }
+  }, 150);
+}
+
+function saveState() {
+  state.updatedAt = Date.now();
+  saveLocalState();
+  pushRemoteState();
+}
+
+function startRealtimeSync() {
+  dbRef = initFirebase();
+  if (!dbRef) return;
+
+  onValue(dbRef, (snapshot) => {
+    const remote = snapshot.val();
+    if (!remote) {
+      if (state.items.length > 0) {
+        pushRemoteState();
+      }
+      return;
+    }
+
+    const normalized = normalizePayload(remote);
+    if (normalized.updatedAt <= state.updatedAt && state.items.length > 0) {
+      return;
+    }
+
+    isApplyingRemote = true;
+    state = normalized;
+    saveLocalState();
+    populateFilterSelects();
+    render();
+    isApplyingRemote = false;
+  });
 }
 
 function formatCurrency(val) {
@@ -133,17 +213,12 @@ function getDaysText(dateStr) {
 
   const diffMs = target.getTime() - today.getTime();
   const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
-
   const formattedDate = `${String(day).padStart(2, "0")}/${String(month + 1).padStart(2, "0")}/${year}`;
 
-  if (diffDays === 0) {
-    return `Entrada: ${formattedDate} (é hoje!)`;
-  } else if (diffDays > 0) {
-    return `Entrada: ${formattedDate} (faltam ${diffDays} ${diffDays === 1 ? "dia" : "dias"})`;
-  } else {
-    const absDays = Math.abs(diffDays);
-    return `Entrada: ${formattedDate} (há ${absDays} ${absDays === 1 ? "dia" : "dias"})`;
-  }
+  if (diffDays === 0) return `Entrada: ${formattedDate} (é hoje!)`;
+  if (diffDays > 0) return `Entrada: ${formattedDate} (faltam ${diffDays} ${diffDays === 1 ? "dia" : "dias"})`;
+  const absDays = Math.abs(diffDays);
+  return `Entrada: ${formattedDate} (há ${absDays} ${absDays === 1 ? "dia" : "dias"})`;
 }
 
 function renderHeader() {
@@ -173,8 +248,7 @@ function renderSummary() {
   const remainingToSpend = totalEstimated - alreadySpent;
   const pct = totalItems > 0 ? Math.round((boughtItems.length / totalItems) * 100) : 0;
 
-  const summaryEl = document.getElementById("summary-grid");
-  summaryEl.innerHTML = `
+  document.getElementById("summary-grid").innerHTML = `
     <div class="rounded-xl bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 p-3 space-y-1">
       <div class="text-xs text-stone-500 dark:text-stone-400">Total estimado</div>
       <div class="text-xl font-semibold">${formatCurrency(totalEstimated)}</div>
@@ -201,8 +275,7 @@ function renderSummary() {
 }
 
 function renderAreaChips() {
-  const chipsEl = document.getElementById("area-chips");
-  chipsEl.innerHTML = AREAS.map((area, idx) => {
+  document.getElementById("area-chips").innerHTML = AREAS.map((area, idx) => {
     const areaItems = state.items.filter(i => i.area === area);
     const boughtCount = areaItems.filter(i => i.bought).length;
     const selectedClass = filters.area === area ? " chip-selected" : "";
@@ -230,11 +303,8 @@ function populateFilterSelects() {
 function updateViewButtons() {
   document.querySelectorAll(".view-btn").forEach(btn => {
     const isActive = btn.dataset.view === state.view;
-    if (isActive) {
-      btn.classList.add("bg-stone-200", "dark:bg-stone-700");
-    } else {
-      btn.classList.remove("bg-stone-200", "dark:bg-stone-700");
-    }
+    btn.classList.toggle("bg-stone-200", isActive);
+    btn.classList.toggle("dark:bg-stone-700", isActive);
   });
 }
 
@@ -296,7 +366,7 @@ function renderCardsView(items) {
     return `<div class="text-center py-12 text-stone-500 dark:text-stone-400 text-sm">Nenhum item encontrado.</div>`;
   }
 
-  const cardsHtml = items.map(item => {
+  return `<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">${items.map(item => {
     const aClass = getAreaClass(item.area);
     const qtyBadge = item.qty > 1 ? ` <span class="text-stone-400 dark:text-stone-500 font-normal">×${item.qty}</span>` : "";
     const phaseText = item.phase ? `<span class="text-xs text-stone-400 dark:text-stone-500"> · ${escapeHtml(item.phase)}</span>` : "";
@@ -329,9 +399,7 @@ function renderCardsView(items) {
         </div>
       </div>
     `;
-  }).join("");
-
-  return `<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">${cardsHtml}</div>`;
+  }).join("")}</div>`;
 }
 
 function renderPhaseSelectInline(item) {
@@ -351,35 +419,6 @@ function renderTableView(items) {
     return `<div class="text-center py-12 text-stone-500 dark:text-stone-400 text-sm">Nenhum item encontrado.</div>`;
   }
 
-  const rowsHtml = items.map(item => {
-    const aClass = getAreaClass(item.area);
-    const priceText = Number(item.price) > 0 ? formatCurrency(item.price) : "—";
-    const notesHtml = item.notes ? `<div class="text-xs text-stone-500 dark:text-stone-400 mt-0.5">${escapeHtml(item.notes)}</div>` : "";
-
-    return `
-      <tr class="${aClass} border-t border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800/70">
-        <td class="area-row-cell py-2.5 px-3">
-          <div class="font-medium">${escapeHtml(item.name)}</div>
-          ${notesHtml}
-        </td>
-        <td class="py-2.5 px-3 whitespace-nowrap">
-          <span class="atag ${aClass}">${escapeHtml(item.area)}</span>
-        </td>
-        <td class="py-2.5 px-3">
-          ${renderPhaseSelectInline(item)}
-        </td>
-        <td class="py-2.5 px-3 text-center text-sm">${item.qty}</td>
-        <td class="py-2.5 px-3 whitespace-nowrap font-medium text-sm">${priceText}</td>
-        <td class="py-2.5 px-3 whitespace-nowrap">
-          ${renderStatusButton(item)}
-        </td>
-        <td class="py-2.5 px-3 whitespace-nowrap">
-          ${renderActions(item)}
-        </td>
-      </tr>
-    `;
-  }).join("");
-
   return `
     <div class="overflow-x-auto rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-800">
       <table class="w-full text-left border-collapse text-sm">
@@ -395,7 +434,25 @@ function renderTableView(items) {
           </tr>
         </thead>
         <tbody>
-          ${rowsHtml}
+          ${items.map(item => {
+            const aClass = getAreaClass(item.area);
+            const priceText = Number(item.price) > 0 ? formatCurrency(item.price) : "—";
+            const notesHtml = item.notes ? `<div class="text-xs text-stone-500 dark:text-stone-400 mt-0.5">${escapeHtml(item.notes)}</div>` : "";
+            return `
+              <tr class="${aClass} border-t border-stone-200 dark:border-stone-700 hover:bg-stone-50 dark:hover:bg-stone-800/70">
+                <td class="area-row-cell py-2.5 px-3">
+                  <div class="font-medium">${escapeHtml(item.name)}</div>
+                  ${notesHtml}
+                </td>
+                <td class="py-2.5 px-3 whitespace-nowrap"><span class="atag ${aClass}">${escapeHtml(item.area)}</span></td>
+                <td class="py-2.5 px-3">${renderPhaseSelectInline(item)}</td>
+                <td class="py-2.5 px-3 text-center text-sm">${item.qty}</td>
+                <td class="py-2.5 px-3 whitespace-nowrap font-medium text-sm">${priceText}</td>
+                <td class="py-2.5 px-3 whitespace-nowrap">${renderStatusButton(item)}</td>
+                <td class="py-2.5 px-3 whitespace-nowrap">${renderActions(item)}</td>
+              </tr>
+            `;
+          }).join("")}
         </tbody>
       </table>
     </div>
@@ -412,15 +469,11 @@ function renderPhasesView(items) {
     { title: "Sem fase definida", key: "", optional: true }
   ];
 
-  const html = sections.map(sec => {
+  return `<div class="space-y-4">${sections.map(sec => {
     const secItems = items.filter(i => (i.phase || "") === sec.key);
     if (sec.optional && secItems.length === 0) return "";
-
     const boughtCount = secItems.filter(i => i.bought).length;
-    const missingSum = secItems
-      .filter(i => !i.bought)
-      .reduce((acc, i) => acc + (Number(i.price) || 0), 0);
-
+    const missingSum = secItems.filter(i => !i.bought).reduce((acc, i) => acc + (Number(i.price) || 0), 0);
     const sortedItems = [...secItems].sort((a, b) => Number(a.bought) - Number(b.bought));
 
     const bodyHtml = sortedItems.length === 0
@@ -430,7 +483,6 @@ function renderPhasesView(items) {
           const qtyBadge = item.qty > 1 ? ` <span class="text-stone-400 dark:text-stone-500">×${item.qty}</span>` : "";
           const nameClass = item.bought ? "line-through text-stone-400 dark:text-stone-500" : "font-medium";
           const priceText = Number(item.price) > 0 ? formatCurrency(item.price) : "—";
-
           return `
             <div class="${aClass} area-phase-row flex flex-wrap items-center justify-between gap-2 p-3 border-t border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-800">
               <div class="flex flex-wrap items-center gap-2 min-w-[200px] flex-1">
@@ -451,18 +503,12 @@ function renderPhasesView(items) {
       <div class="rounded-xl overflow-hidden border border-stone-200 dark:border-stone-700">
         <div class="bg-stone-100 dark:bg-stone-800/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
           <h3 class="font-semibold text-sm">${escapeHtml(sec.title)}</h3>
-          <span class="text-xs text-stone-600 dark:text-stone-300">
-            ${boughtCount} de ${secItems.length} comprados · falta ${formatCurrency(missingSum)}
-          </span>
+          <span class="text-xs text-stone-600 dark:text-stone-300">${boughtCount} de ${secItems.length} comprados · falta ${formatCurrency(missingSum)}</span>
         </div>
-        <div>
-          ${bodyHtml}
-        </div>
+        <div>${bodyHtml}</div>
       </div>
     `;
-  }).join("");
-
-  return `<div class="space-y-4">${html}</div>`;
+  }).join("")}</div>`;
 }
 
 function render() {
@@ -473,18 +519,11 @@ function render() {
 
   const filtered = getFilteredItems();
   const mainEl = document.getElementById("main-content");
+  if (state.view === "table") mainEl.innerHTML = renderTableView(filtered);
+  else if (state.view === "phases") mainEl.innerHTML = renderPhasesView(filtered);
+  else mainEl.innerHTML = renderCardsView(filtered);
 
-  if (state.view === "table") {
-    mainEl.innerHTML = renderTableView(filtered);
-  } else if (state.view === "phases") {
-    mainEl.innerHTML = renderPhasesView(filtered);
-  } else {
-    mainEl.innerHTML = renderCardsView(filtered);
-  }
-
-  if (window.lucide) {
-    lucide.createIcons();
-  }
+  if (window.lucide) lucide.createIcons();
 }
 
 function openHouseModal() {
@@ -493,7 +532,6 @@ function openHouseModal() {
   document.getElementById("house-date").value = state.info.entryDate || "";
   document.getElementById("house-style").value = state.info.style || "";
   document.getElementById("house-colors").value = state.info.colors || "";
-
   const modal = document.getElementById("modal-house");
   modal.classList.remove("hidden");
   modal.classList.add("flex");
@@ -506,11 +544,8 @@ function closeHouseModal() {
 }
 
 function populateItemModalSelects() {
-  const areaSel = document.getElementById("item-area");
-  areaSel.innerHTML = AREAS.map(a => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join("");
-
-  const phaseSel = document.getElementById("item-phase");
-  phaseSel.innerHTML = `<option value="">Sem fase definida</option>` +
+  document.getElementById("item-area").innerHTML = AREAS.map(a => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join("");
+  document.getElementById("item-phase").innerHTML = `<option value="">Sem fase definida</option>` +
     FASES.map(f => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("");
 }
 
@@ -535,7 +570,6 @@ function openItemModal(item = null) {
     document.getElementById("item-link").value = item.link || "";
     document.getElementById("item-notes").value = item.notes || "";
     currentEditingPhoto = item.photo || "";
-
     if (currentEditingPhoto) {
       previewImg.src = currentEditingPhoto;
       previewWrap.classList.remove("hidden");
@@ -579,9 +613,7 @@ function resizeImageToBase64(file) {
       const img = new Image();
       img.onload = () => {
         const MAX_SIZE = 480;
-        let width = img.width;
-        let height = img.height;
-
+        let { width, height } = img;
         if (width > MAX_SIZE || height > MAX_SIZE) {
           if (width > height) {
             height = Math.round((height * MAX_SIZE) / width);
@@ -591,12 +623,10 @@ function resizeImageToBase64(file) {
             height = MAX_SIZE;
           }
         }
-
         const canvas = document.createElement("canvas");
         canvas.width = width;
         canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, width, height);
+        canvas.getContext("2d").drawImage(img, 0, 0, width, height);
         resolve(canvas.toDataURL("image/jpeg", 0.75));
       };
       img.onerror = reject;
@@ -609,9 +639,7 @@ function resizeImageToBase64(file) {
 
 document.getElementById("btn-edit-house").addEventListener("click", openHouseModal);
 document.getElementById("btn-cancel-house").addEventListener("click", closeHouseModal);
-document.getElementById("modal-house").addEventListener("click", (e) => {
-  if (e.target.id === "modal-house") closeHouseModal();
-});
+document.getElementById("modal-house").addEventListener("click", (e) => { if (e.target.id === "modal-house") closeHouseModal(); });
 
 document.getElementById("form-house").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -629,9 +657,7 @@ document.getElementById("form-house").addEventListener("submit", (e) => {
 
 document.getElementById("btn-new-item").addEventListener("click", () => openItemModal(null));
 document.getElementById("btn-cancel-item").addEventListener("click", closeItemModal);
-document.getElementById("modal-item").addEventListener("click", (e) => {
-  if (e.target.id === "modal-item") closeItemModal();
-});
+document.getElementById("modal-item").addEventListener("click", (e) => { if (e.target.id === "modal-item") closeItemModal(); });
 
 document.getElementById("btn-remove-photo").addEventListener("click", () => {
   removePhotoFlag = true;
@@ -646,10 +672,7 @@ document.getElementById("form-item").addEventListener("submit", async (e) => {
   e.preventDefault();
   const nameInput = document.getElementById("item-name");
   const name = nameInput.value.trim();
-  if (!name) {
-    nameInput.focus();
-    return;
-  }
+  if (!name) { nameInput.focus(); return; }
 
   const id = document.getElementById("item-id").value;
   const area = document.getElementById("item-area").value;
@@ -663,42 +686,14 @@ document.getElementById("form-item").addEventListener("submit", async (e) => {
 
   let photo = removePhotoFlag ? "" : currentEditingPhoto;
   if (fileInput.files && fileInput.files[0]) {
-    try {
-      photo = await resizeImageToBase64(fileInput.files[0]);
-    } catch (err) {
-      console.error("Erro ao processar imagem:", err);
-    }
+    try { photo = await resizeImageToBase64(fileInput.files[0]); } catch (err) { console.error(err); }
   }
 
   if (id) {
     const idx = state.items.findIndex(i => i.id === id);
-    if (idx !== -1) {
-      state.items[idx] = {
-        ...state.items[idx],
-        name,
-        area,
-        bought,
-        qty,
-        price,
-        phase,
-        link,
-        notes,
-        photo
-      };
-    }
+    if (idx !== -1) state.items[idx] = { ...state.items[idx], name, area, bought, qty, price, phase, link, notes, photo };
   } else {
-    state.items.unshift({
-      id: generateId(),
-      name,
-      area,
-      bought,
-      qty,
-      price,
-      phase,
-      link,
-      notes,
-      photo
-    });
+    state.items.unshift({ id: generateId(), name, area, bought, qty, price, phase, link, notes, photo });
   }
 
   saveState();
@@ -715,25 +710,10 @@ document.getElementById("area-chips").addEventListener("click", (e) => {
   render();
 });
 
-document.getElementById("filter-search").addEventListener("input", (e) => {
-  filters.search = e.target.value;
-  render();
-});
-
-document.getElementById("filter-area").addEventListener("change", (e) => {
-  filters.area = e.target.value;
-  render();
-});
-
-document.getElementById("filter-status").addEventListener("change", (e) => {
-  filters.status = e.target.value;
-  render();
-});
-
-document.getElementById("filter-phase").addEventListener("change", (e) => {
-  filters.phase = e.target.value;
-  render();
-});
+document.getElementById("filter-search").addEventListener("input", (e) => { filters.search = e.target.value; render(); });
+document.getElementById("filter-area").addEventListener("change", (e) => { filters.area = e.target.value; render(); });
+document.getElementById("filter-status").addEventListener("change", (e) => { filters.status = e.target.value; render(); });
+document.getElementById("filter-phase").addEventListener("change", (e) => { filters.phase = e.target.value; render(); });
 
 document.querySelectorAll(".view-btn").forEach(btn => {
   btn.addEventListener("click", () => {
@@ -746,8 +726,7 @@ document.querySelectorAll(".view-btn").forEach(btn => {
 document.getElementById("main-content").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-action]");
   if (!btn) return;
-  const action = btn.dataset.action;
-  const id = btn.dataset.id;
+  const { action, id } = btn.dataset;
   const item = state.items.find(i => i.id === id);
   if (!item) return;
 
@@ -768,10 +747,7 @@ document.getElementById("main-content").addEventListener("click", (e) => {
       clearTimeout(confirmDeleteTimer);
       confirmDeleteId = id;
       render();
-      confirmDeleteTimer = setTimeout(() => {
-        confirmDeleteId = null;
-        render();
-      }, 3000);
+      confirmDeleteTimer = setTimeout(() => { confirmDeleteId = null; render(); }, 3000);
     }
   }
 });
@@ -779,14 +755,14 @@ document.getElementById("main-content").addEventListener("click", (e) => {
 document.getElementById("main-content").addEventListener("change", (e) => {
   const sel = e.target.closest("[data-action='phase-change']");
   if (!sel) return;
-  const id = sel.dataset.id;
-  const item = state.items.find(i => i.id === id);
+  const item = state.items.find(i => i.id === sel.dataset.id);
   if (!item) return;
   item.phase = sel.value;
   saveState();
   render();
 });
 
-loadState();
+loadLocalState();
 populateFilterSelects();
 render();
+startRealtimeSync();
