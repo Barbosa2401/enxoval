@@ -177,6 +177,19 @@
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <script>
+    window.FIREBASE_CONFIG = {
+      apiKey: "AIzaSyAEbesQXwN2u4FRHalLVsrnTtgT-A6E4d4",
+      authDomain: "enxoval-camila-gabriel.firebaseapp.com",
+      databaseURL: "https://enxoval-camila-gabriel-default-rtdb.firebaseio.com",
+      projectId: "enxoval-camila-gabriel",
+      storageBucket: "enxoval-camila-gabriel.firebasestorage.app",
+      messagingSenderId: "905234798077",
+      appId: "1:905234798077:web:798f0ba7f5a4a0d583f594",
+      measurementId: "G-RZ6EQXF3S3"
+    };
+    window.ENXOVAL_ROOM = new URLSearchParams(location.search).get("sala") || "camila-gabriel-153";
+  </script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
