@@ -1,9 +1,9 @@
 const STORAGE_KEY = "enxoval-v1";
 const AREAS = ["Cozinha", "Sala", "Quarto", "Banheiro", "Lavanderia", "Varanda"];
 const FASES = [
-  "Pode comprar antes de entrar na casa nova",
-  "Comprar 2 meses antes de entrar na casa nova",
-  "Comprar somente quando estiver morando na casa nova"
+  "Comprar com antecedência ",
+  "Comprar 1 mese antes da mudança ",
+  "Comprar morando na casa"
 ];
 
 const SH = "https://br.shp.ee/";
